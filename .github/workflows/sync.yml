@@ -1,0 +1,63 @@
+name: Sync catalog and deploy Pages
+on:
+  schedule:
+    - cron: '17 21 * * *' # 06:17 Asia/Seoul, following day
+  workflow_dispatch:
+    inputs:
+      full:
+        description: 'Reconcile the full Store listing'
+        type: boolean
+        default: false
+permissions: {}
+concurrency:
+  group: godot-radar-catalog
+  cancel-in-progress: false
+jobs:
+  sync:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - name: Test collector
+        run: python3 -m unittest discover -s tests -v
+      - name: Refresh factual metadata
+        env:
+          FULL: ${{ inputs.full }}
+        run: |
+          args=()
+          if [[ "$FULL" == true ]]; then args+=(--full); fi
+          python3 scripts/sync_store.py "${args[@]}" | tee /tmp/radar-status.json
+          printf '### Catalog sync\n\n```json\n' >> "$GITHUB_STEP_SUMMARY"
+          cat /tmp/radar-status.json >> "$GITHUB_STEP_SUMMARY"
+          printf '```\n' >> "$GITHUB_STEP_SUMMARY"
+      - name: Validate publishable files
+        run: python3 scripts/validate_catalog.py
+      - name: Commit changed data and collector state
+        run: |
+          git add docs/data/catalog.json docs/data/changes.json sync/state.json
+          if ! git diff --cached --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -m 'Refresh Godot Asset Store catalog'
+            git push origin HEAD:main
+          fi
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: docs
+  deploy:
+    needs: sync
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - name: Deploy validated catalog
+        id: pages
+        uses: actions/deploy-pages@v4
