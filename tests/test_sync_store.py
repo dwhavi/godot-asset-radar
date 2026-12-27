@@ -81,7 +81,18 @@ class SyncTests(unittest.TestCase):
             radar.sync(FakeStore(self.rows, broken=True),data,state,changes,NOW+timedelta(days=1),budget=0)
         self.assertEqual(before,(data,state,changes))
 
-    def test_missing_boundary_rejects_partial_update(self):
+    def test_interleaved_new_assets_still_recover_boundary(self):
+        # Regression: new assets landing inside the saved head window used
+        # to break exact-consecutive boundary matching and fail the run.
         data, state, changes, _ = self.initial()
-        with self.assertRaisesRegex(radar.SyncError,'boundary not recovered'):
-            radar.sync(FakeStore([asset('alt'+str(i)) for i in range(6)]),data,state,changes,NOW+timedelta(days=1),budget=0)
+        new_rows = [asset('new1'), self.rows[0], asset('new2')] + self.rows[1:]
+        data, state, changes, status = radar.sync(FakeStore(new_rows),data,state,changes,NOW+timedelta(days=1),budget=0)
+        self.assertEqual(status['mode'],'incremental')
+        self.assertEqual(status['new_count'],2)
+
+    def test_missing_boundary_falls_back_to_full(self):
+        data, state, changes, _ = self.initial()
+        data, state, changes, status = radar.sync(FakeStore([asset('alt'+str(i)) for i in range(6)]),data,state,changes,NOW+timedelta(days=1),budget=0)
+        self.assertEqual(status['mode'],'full')
+        self.assertEqual(status['new_count'],6)
+        self.assertEqual(state['last_full_at'],'2026-12-12T00:00:00Z')

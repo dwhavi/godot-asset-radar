@@ -170,12 +170,25 @@ def full_list(api):
 
 
 def boundary_start(ids, boundary):
+    # The saved boundary is the previous head window, in order. New assets can
+    # be interleaved inside that window (and, for updated_desc, a boundary
+    # asset can move), so requiring the exact consecutive sequence makes
+    # recovery fail even when the whole window is on page 1. Accept the
+    # boundary when a majority of it still appears as an in-order
+    # subsequence; unique IDs in order are strong evidence it is the same
+    # window, and anything weaker falls through to full reconciliation.
     if not boundary:
         return None
-    for i, key in enumerate(ids):
-        if key == boundary[0] and ids[i:i+len(boundary)] == boundary:
-            return i
-    return None
+    positions = {key: i for i, key in enumerate(ids)}
+    matched, last = [], -1
+    for key in boundary:
+        at = positions.get(key)
+        if at is not None and at > last:
+            matched.append(at)
+            last = at
+    if len(matched) * 2 <= len(boundary):
+        return None
+    return matched[0]
 
 
 def scan(api, order, boundary=None, full=False, head=False):
@@ -244,8 +257,26 @@ def sync(api, previous, state, previous_changes, now, force_full=False, budget=D
     if full and old:
         require(len(current) >= len(old) * 0.85, 'Listing shrank unexpectedly; keeping last good catalog')
     boundaries = state.get('boundaries', {})
-    streams = {order: scan(api, order, boundary=None if full else boundaries.get(order),
-                           full=full, head=full and order == 'updated_desc') for order in ORDERS}
+
+    def collect(full_mode):
+        return {order: scan(api, order, boundary=None if full_mode else boundaries.get(order),
+                            full=full_mode, head=full_mode and order == 'updated_desc') for order in ORDERS}
+
+    try:
+        streams = collect(full)
+    except SyncError as exc:
+        # A boundary that cannot be recovered incrementally is not a reason
+        # to fail the run (and leave the catalog stale until the weekly
+        # full sync): reconcile in full instead. Other errors (network,
+        # malformed pages, a listing that shifted) still fail the run.
+        if full or not any(marker in str(exc) for marker in
+                           ('saved boundary not recovered', 'page budget exceeded')):
+            raise
+        full = True
+        current = full_list(api)
+        if old:
+            require(len(current) >= len(old) * 0.85, 'Listing shrank unexpectedly; keeping last good catalog')
+        streams = collect(True)
     if full:
         require(current.keys() == streams['created_desc'].keys(), 'Store listing and registration search disagree; retry after the listing settles')
     for rows in streams.values():
