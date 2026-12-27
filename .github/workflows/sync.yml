@@ -24,6 +24,9 @@ jobs:
       - name: Test collector
         run: python3 -m unittest discover -s tests -v
       - name: Refresh factual metadata
+        # shell: bash enables pipefail, so a sync failure piped through tee
+        # fails this step instead of surfacing as a validate error later.
+        shell: bash
         env:
           FULL: ${{ inputs.full }}
         run: |
